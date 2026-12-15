@@ -19,8 +19,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.freedomfighter.readerspodcasts.data.Episode
@@ -50,16 +51,17 @@ object NowPlaying {
 data class Skipped(val episodeId: String, val segment: SkipSegment, val at: Long)
 
 /**
- * Playback, the standard way: Media3's ExoPlayer inside a MediaSessionService. The session
+ * Playback, the standard way: Media3's ExoPlayer inside a MediaLibraryService. The session
  * gives the system media notification, the lock screen, Bluetooth and headset buttons, and
- * playback resumption for the widget. The notification carries −5 s, play/pause, +10 s and
- * stop; there is no previous/next, one episode plays at a time. The position is saved every
- * few seconds, so an episode always resumes where it was left — which for a podcast heard in
- * ten sittings is the whole point.
+ * playback resumption for both SystemUI (so the media card stays in the shade after a pause
+ * or a swipe from Recents) and the widget. The notification carries −5 s, play/pause, +10 s
+ * and stop; there is no previous/next, one episode plays at a time. The position is saved
+ * every few seconds, so an episode always resumes where it was left — which for a podcast
+ * heard in ten sittings is the whole point.
  */
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
     private val handler = Handler(Looper.getMainLooper())
     private val app get() = application as App
     private val saver = object : Runnable {
@@ -108,10 +110,9 @@ class PlaybackService : MediaSessionService() {
             CommandButton.Builder().setDisplayName(getString(R.string.fwd10)).setIconResId(R.drawable.ic_forward_10).setSessionCommand(fwd).build(),
             CommandButton.Builder().setDisplayName(getString(R.string.stop)).setIconResId(R.drawable.ic_stop).setSessionCommand(stop).build()
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaLibrarySession.Builder(this, player, SessionCallback(listOf(back, fwd, stop, unskip)))
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_OPEN_PLAYER), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setCustomLayout(layout)
-            .setCallback(SessionCallback(listOf(back, fwd, stop, unskip)))
             .build()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().also { it.setSmallIcon(R.drawable.ic_note) })
         player.addListener(object : Player.Listener {
@@ -156,7 +157,7 @@ class PlaybackService : MediaSessionService() {
         })
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
@@ -268,11 +269,24 @@ class PlaybackService : MediaSessionService() {
     private fun metadata(e: Episode): MediaMetadata = MediaMetadata.Builder()
         .setTitle(e.title)
         .setArtist(app.store.feed(e.feedId)?.title ?: "")
+        .setIsBrowsable(false)
+        .setIsPlayable(true)
+        .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
         .build()
 
-    private inner class SessionCallback(private val commands: List<SessionCommand>) : MediaSession.Callback {
+    private fun rootItem(id: String): MediaItem = MediaItem.Builder()
+        .setMediaId(id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setIsBrowsable(true)
+                .setIsPlayable(false)
+                .build()
+        )
+        .build()
+
+    private inner class SessionCallback(private val commands: List<SessionCommand>) : MediaLibrarySession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply { commands.forEach { add(it) } }.build()
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().apply { commands.forEach { add(it) } }.build()
             // No previous / next: their slots in the system media controls go to −5 s and +10 s.
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS).remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
@@ -282,6 +296,36 @@ class PlaybackService : MediaSessionService() {
                 .setAvailableSessionCommands(sessionCommands)
                 .setAvailablePlayerCommands(playerCommands)
                 .build()
+        }
+
+        /**
+         * SystemUI asks for the recent root (EXTRA_RECENT) so it can keep a resumption card in
+         * the notification shade once the paused service has been stopped by Android.
+         */
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val id = if (params?.isRecent == true) ROOT_RECENT else ROOT_BROWSE
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem(id), params))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val last = app.store.last()
+            val items = if (last != null && (parentId == ROOT_RECENT || parentId == ROOT_BROWSE)) {
+                ImmutableList.of(resolve(mediaItem(last)))
+            } else {
+                ImmutableList.of()
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
         }
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
@@ -343,6 +387,8 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_UNSKIP = "com.freedomfighter.readerspodcasts.UNSKIP"
         const val EXTRA_UUID = "uuid"
         const val EXTRA_START = "start"
+        private const val ROOT_BROWSE = "browse"
+        private const val ROOT_RECENT = "recent"
         fun mediaItem(e: Episode): MediaItem = MediaItem.Builder()
             .setMediaId(e.id)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(e.title).build())
