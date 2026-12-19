@@ -8,7 +8,13 @@ import com.freedomfighter.readerspodcasts.net.Catalogue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.freedomfighter.readers.speech.share.ModelFiles
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
@@ -1219,9 +1225,43 @@ private fun Control(label: String, modifier: Modifier, inverted: Boolean = false
 @Composable
 fun SettingsScreen(nav: Nav, app: App, activity: MainActivity) {
     val s by app.prefs.settings.collectAsState()
+    val context = LocalContext.current
     val colors = LocalColors.current
     val typo = LocalTypo.current
     var prompt by remember { mutableStateOf<String?>(null) }
+    var importingModel by remember { mutableStateOf(false) }
+    var importModelMsg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingModel = true
+        importModelMsg = ""
+        scope.launch {
+            val slot = withContext(Dispatchers.IO) {
+                val allowed = setOf(Models.NORMAL.file, Models.HIGH.file, TranslateModel.FILE)
+                val allSlots = listOf(Models.NORMAL.file, Models.HIGH.file, "qwen2.5-3b-instruct-q4_k_m.gguf", TranslateModel.FILE)
+                val preExisting = allSlots.filter { ModelFiles.own(context, it).isFile }.toSet()
+                val hint = runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()
+                val got = ModelFiles.importLocalUri(context, uri, hint)
+                if (got != null && got !in allowed) {
+                    if (got !in preExisting) {
+                        ModelFiles.own(context, got).delete()
+                        ModelFiles.refresh()
+                    }
+                    null
+                } else got
+            }
+            importingModel = false
+            val msg = if (slot != null) context.getString(R.string.local_model_imported, slot)
+            else context.getString(R.string.local_model_unrecognised)
+            importModelMsg = msg
+            activity.toast(msg)
+        }
+    }
     val all by app.store.episodes.collectAsState()
     BackHandler { nav.pop() }
     Page {
@@ -1274,6 +1314,17 @@ fun SettingsScreen(nav: Nav, app: App, activity: MainActivity) {
                         size = typo.title,
                     ) { com.freedomfighter.readerspodcasts.net.Shelf.send(app) }
                 }
+                Rule(Modifier.padding(vertical = 8.dp))
+                TextRow(
+                    stringResource(R.string.import_local_model),
+                    secondary = when {
+                        importingModel -> stringResource(R.string.importing_local_model)
+                        importModelMsg.isNotBlank() -> importModelMsg
+                        else -> stringResource(R.string.import_local_model_hint)
+                    },
+                    size = typo.title,
+                    onClick = if (importingModel) null else ({ pickModel.launch(arrayOf("*/*")) }),
+                )
                 Rule(Modifier.padding(vertical = 8.dp))
                 Setting(R.string.colours, themeName(s.theme)) { app.prefs.nextTheme() }
                 Setting(R.string.text_size, when (s.textSize) { TextSize.SMALL -> "S"; TextSize.MEDIUM -> "M"; TextSize.LARGE -> "L" }) {

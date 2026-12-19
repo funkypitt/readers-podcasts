@@ -12,8 +12,8 @@ android {
         applicationId = "com.freedomfighter.readerspodcasts"
         minSdk = 29
         targetSdk = 36
-        versionCode = 39
-        versionName = "1.16.3"
+        versionCode = 40
+        versionName = "1.16.4"
     }
 
     flavorDimensions += "audience"

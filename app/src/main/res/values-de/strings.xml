@@ -244,4 +244,9 @@
     <string name="skip_end_hint">die Folge endet entsprechend früher</string>
     <string name="skip_other">andere Dauer…</string>
     <string name="skip_seconds">zu überspringende Sekunden</string>
+    <string name="import_local_model">lokale Modelldatei importieren (.bin / .gguf)…</string>
+    <string name="importing_local_model">Modelldatei wird importiert…</string>
+    <string name="import_local_model_hint">installiert Whisper oder Gemma offline aus einer lokalen Kopie</string>
+    <string name="local_model_imported">Modell importiert: %1$s</string>
+    <string name="local_model_unrecognised">Modelldatei nicht erkannt (vollständige Whisper-.bin oder Gemma-.gguf erwartet)</string>
 </resources>
